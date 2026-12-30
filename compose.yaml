@@ -1,0 +1,20 @@
+services:
+  trading:
+    build: .
+    image: auto-trading-mcp:local
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:7860:7860"
+    volumes:
+      - paper-data:/data
+      - type: bind
+        source: ./.env
+        target: /app/.env
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  paper-data:

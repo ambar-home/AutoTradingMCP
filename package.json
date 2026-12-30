@@ -1,0 +1,8 @@
+{
+  "name": "auto-trading-mcp-tools",
+  "private": true,
+  "dependencies": {
+    "mcp-memory-libsql": "0.0.17",
+    "tavily-mcp": "0.2.22"
+  }
+}

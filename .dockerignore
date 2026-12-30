@@ -1,0 +1,7 @@
+# Only code and pinned dependency manifests go to the builder.
+**
+!*.py
+!requirements.txt
+!package.json
+!package-lock.json
+!Dockerfile
