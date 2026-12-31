@@ -1,6 +1,31 @@
 services:
+  searxng:
+    image: docker.io/searxng/searxng@sha256:98cd9865379b7e9140baffe5f2f6682a707ace5360c1f8dc4b47ae94f3790fa8
+    restart: unless-stopped
+    # Generate a session secret inside the private search container on each start.
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export SEARXNG_SECRET="$$(python -c 'import secrets; print(secrets.token_hex(32))')"
+        cp /tmp/search-settings.yml /etc/searxng/settings.yml
+        cp /usr/local/searxng/searx/limiter.toml /etc/searxng/limiter.toml
+        exec /usr/local/searxng/entrypoint.sh
+    volumes:
+      - ./docker/search-settings.yml:/tmp/search-settings.yml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--header=X-Real-IP: 127.0.0.1", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 20s
+
   trading:
     build: .
+    depends_on:
+      searxng:
+        condition: service_healthy
+    environment:
+      SEARXNG_URL: http://searxng:8080
     image: auto-trading-mcp:local
     init: true
     restart: unless-stopped

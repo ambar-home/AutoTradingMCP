@@ -19,6 +19,12 @@ mapper = {
 }
 
 
+TRANSACTION_COLUMNS = [
+    "Timestamp", "Symbol", "Quantity", "Price", "Charges", "Intraday qty",
+    "Brokerage", "STT", "NSE", "SEBI", "IPFT", "Stamp", "GST", "DP incl. GST", "Rationale",
+]
+
+
 class Trader:
     def __init__(self, name: str, lastname: str, model_name: str):
         self.name = name
@@ -84,11 +90,18 @@ class Trader:
 
     def get_transactions_df(self) -> pd.DataFrame:
         """Convert transactions to DataFrame for display"""
-        transactions = self.account.list_transactions()
-        if not transactions:
-            return pd.DataFrame(columns=["Timestamp", "Symbol", "Quantity", "Price", "Rationale"])
-
-        return pd.DataFrame(transactions)
+        rows = []
+        for trade in self.account.transactions:
+            fees = trade.charges
+            rows.append([
+                trade.timestamp, trade.symbol, trade.quantity, trade.price, trade.fees,
+                fees.intraday_quantity if fees else "Legacy",
+                fees.brokerage if fees else 0, fees.stt if fees else 0,
+                fees.exchange if fees else 0, fees.sebi if fees else 0,
+                fees.ipft if fees else 0, fees.stamp if fees else 0,
+                fees.gst if fees else 0, fees.dp if fees else 0, trade.rationale,
+            ])
+        return pd.DataFrame(rows, columns=TRANSACTION_COLUMNS)
 
     def get_portfolio_value(self) -> str:
         """Calculate total portfolio value based on current prices"""
@@ -99,7 +112,13 @@ class Trader:
         pnl = self.account.calculate_profit_loss(portfolio_value) or 0.0
         color = "green" if pnl >= 0 else "red"
         emoji = "⬆" if pnl >= 0 else "⬇"
-        return f"<div style='text-align: center;background-color:{color};'><span style='font-size:32px'>₹{portfolio_value:,.0f}</span><span style='font-size:24px'>&nbsp;&nbsp;&nbsp;{emoji}&nbsp;₹{pnl:,.0f}</span></div>"
+        gross = self.account.gross_profit_loss(portfolio_value)
+        return (
+            f"<div style='text-align:center;background-color:{color};'>"
+            f"<span style='font-size:26px'>₹{portfolio_value:,.2f}</span>"
+            f"<div>{emoji} Net P&amp;L ₹{pnl:,.2f}</div>"
+            f"<div>Gross ₹{gross:,.2f} · Charges ₹{self.account.total_charges():,.2f}</div></div>"
+        )
 
     def get_logs(self, previous=None) -> str:
         logs = read_log(self.name, last_n=13)
@@ -148,9 +167,9 @@ class TraderView:
                 self.transactions_table = gr.Dataframe(
                     value=self.trader.get_transactions_df,
                     label="Paper transactions (₹)",
-                    headers=["Timestamp", "Symbol", "Quantity", "Price", "Rationale"],
+                    headers=TRANSACTION_COLUMNS,
                     row_count=(5, "dynamic"),
-                    col_count=5,
+                    col_count=len(TRANSACTION_COLUMNS),
                     max_height=200,
                     elem_classes=["dataframe-fix"],
                 )

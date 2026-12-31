@@ -1,6 +1,7 @@
 FROM node:22-bookworm-slim AS tools
 WORKDIR /opt/tools
 COPY package.json package-lock.json ./
+# Disabled search dependency from package.json: "tavily-mcp": "0.2.22".
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM python:3.12-slim-bookworm

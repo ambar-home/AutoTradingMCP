@@ -5,12 +5,12 @@ import sqlite3
 from dotenv import dotenv_values
 from datetime import datetime
 from market import ENV_FILE, IST, WATCHLIST, get_share_prices, nse_symbol
+from paper_charges import Charges, execution_price, session_charges
 from reset import STRATEGIES
 import database
 from database import write_account, read_account, write_log
 
 DEFAULT_INITIAL_BALANCE = 10_000.0
-SPREAD = 0.002
 
 
 def configured_initial_balance(name: str, settings: dict[str, str | None]) -> float | None:
@@ -55,7 +55,8 @@ def sync_starting_balances() -> int:
                 # Legacy buys have positive quantities and sells have negative
                 # quantities. Undo their signed cash flows to recover funding.
                 cash_used = math.fsum(
-                    trade["price"] * trade["quantity"] for trade in record["transactions"]
+                    trade["price"] * trade["quantity"] + (trade.get("charges") or {}).get("total", 0)
+                    for trade in record["transactions"]
                 )
                 previous = record["balance"] + cash_used
             adjustment = target - previous
@@ -78,6 +79,11 @@ class Transaction(BaseModel):
     price: float
     timestamp: str
     rationale: str
+    charges: Charges | None = None  # Pre-fee history keeps its original cash flows.
+
+    @property
+    def fees(self) -> float:
+        return self.charges.total if self.charges else 0.0
 
     def total(self) -> float:
         return self.quantity * self.price
@@ -96,7 +102,7 @@ class Account(BaseModel):
     portfolio_value_time_series: list[tuple[str, float]]
 
     @classmethod
-    def get(cls, name: str):
+    def get(cls, name: str, *, create: bool = True):
         fields = read_account(name.lower())
         if not fields:
             capital = initial_balance(name)
@@ -109,7 +115,8 @@ class Account(BaseModel):
                 "transactions": [],
                 "portfolio_value_time_series": []
             }
-            write_account(name, fields)
+            if create:
+                write_account(name, fields)
         return cls(**fields)
     
     
@@ -147,59 +154,70 @@ class Account(BaseModel):
         # Value every position before changing the paper ledger.
         return get_share_prices([*self.holdings, symbol])
 
-    def buy_shares(self, symbol: str, quantity: int, rationale: str) -> str:
-        """ Buy shares of a stock if sufficient funds are available. """
+    def _prepare_trade(self, side: str, symbol: str, quantity: int):
+        """Quote and validate a prospective fill without mutating the ledger."""
+        if side not in ("buy", "sell"):
+            raise ValueError("Use buy or sell.")
         symbol = nse_symbol(symbol)
-        if symbol not in WATCHLIST:
+        if side == "buy" and symbol not in WATCHLIST:
             raise ValueError("Choose a stock from the NSE paper watchlist.")
+        if side == "sell" and self.holdings.get(symbol, 0) < quantity:
+            raise ValueError(f"Cannot sell {quantity} shares of {symbol}. Not enough shares held.")
         prices = self._paper_prices(symbol, quantity)
-        price = prices[symbol]
-        buy_price = price * (1 + SPREAD)
-        total_cost = buy_price * quantity
-        
-        if total_cost > self.balance:
-            raise ValueError("Insufficient funds to buy shares.")
-        
-        # Update holdings
-        self.holdings[symbol] = self.holdings.get(symbol, 0) + quantity
+        signed = quantity if side == "buy" else -quantity
+        price = execution_price(prices[symbol], signed)
         timestamp = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
-        # Record transaction
-        transaction = Transaction(symbol=symbol, quantity=quantity, price=buy_price, timestamp=timestamp, rationale=rationale)
+        previous = [
+            t for t in self.transactions
+            if t.charges is not None and t.symbol == symbol and t.timestamp[:10] == timestamp[:10]
+        ]
+        fills = [(t.quantity, t.price) for t in previous]
+        revised = session_charges([*fills, (signed, price)])
+        adjustment = round(sum(c.total for c in revised[:-1]) - sum(t.fees for t in previous), 2)
+        fee_delta = round(revised[-1].total + adjustment, 2)
+        cash_change = round(-signed * price - fee_delta, 8)
+        balance_after = round(self.balance + cash_change, 8)
+        preview = {
+            "side": side, "symbol": symbol, "quantity": quantity, "timestamp": timestamp,
+            "quote": prices[symbol], "fill_price": price, "charges": revised[-1].model_dump(),
+            "prior_fee_adjustment": adjustment, "net_charges_change": fee_delta,
+            "cash_change": cash_change, "balance_after": balance_after,
+            "affordable": balance_after >= 0,
+        }
+        return preview, prices, previous, revised
+
+    def preview_trade(self, side: str, symbol: str, quantity: int) -> dict:
+        """Estimate the incremental INR cost, including same-day corrections."""
+        return self._prepare_trade(side, symbol, quantity)[0]
+
+    def _trade(self, side: str, symbol: str, quantity: int, rationale: str) -> str:
+        preview, prices, previous, revised = self._prepare_trade(side, symbol, quantity)
+        if not preview["affordable"]:
+            raise ValueError("Insufficient funds after estimated paper charges.")
+        symbol = preview["symbol"]
+        signed = quantity if side == "buy" else -quantity
+        transaction = Transaction(
+            symbol=symbol, quantity=signed, price=preview["fill_price"],
+            timestamp=preview["timestamp"], rationale=rationale, charges=revised[-1],
+        )
+        for prior, charges in zip(previous, revised[:-1]):
+            prior.charges = charges
         self.transactions.append(transaction)
-        
-        # Update balance
-        self.balance -= total_cost
-        report = self._report(prices)
-        write_log(self.name, "account", f"Paper bought {quantity} of {symbol}")
+        self.balance = preview["balance_after"]
+        self.holdings[symbol] = self.holdings.get(symbol, 0) + signed
+        if not self.holdings[symbol]:
+            del self.holdings[symbol]
+        report = self._report(prices, preview)
+        action = "bought" if signed > 0 else "sold"
+        write_log(self.name, "account", f"Paper {action} {quantity} of {symbol}, "
+                  f"net charge change ₹{preview['net_charges_change']:.2f}")
         return "Paper trade completed. Latest details:\n" + report
+
+    def buy_shares(self, symbol: str, quantity: int, rationale: str) -> str:
+        return self._trade("buy", symbol, quantity, rationale)
 
     def sell_shares(self, symbol: str, quantity: int, rationale: str) -> str:
-        """ Sell shares of a stock if the user has enough shares. """
-        symbol = nse_symbol(symbol)
-        if self.holdings.get(symbol, 0) < quantity:
-            raise ValueError(f"Cannot sell {quantity} shares of {symbol}. Not enough shares held.")
-        
-        prices = self._paper_prices(symbol, quantity)
-        price = prices[symbol]
-        sell_price = price * (1 - SPREAD)
-        total_proceeds = sell_price * quantity
-        
-        # Update holdings
-        self.holdings[symbol] -= quantity
-        
-        # If shares are completely sold, remove from holdings
-        if self.holdings[symbol] == 0:
-            del self.holdings[symbol]
-        timestamp = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
-        # Record transaction
-        transaction = Transaction(symbol=symbol, quantity=-quantity, price=sell_price, timestamp=timestamp, rationale=rationale)  # negative quantity for sell
-        self.transactions.append(transaction)
-
-        # Update balance
-        self.balance += total_proceeds
-        report = self._report(prices)
-        write_log(self.name, "account", f"Paper sold {quantity} of {symbol}")
-        return "Paper trade completed. Latest details:\n" + report
+        return self._trade("sell", symbol, quantity, rationale)
 
     def calculate_portfolio_value(self):
         return self._portfolio_value(get_share_prices(self.holdings))
@@ -211,10 +229,15 @@ class Account(BaseModel):
             total_value += prices[symbol] * quantity
         return total_value
 
-    def calculate_profit_loss(self, portfolio_value: float):
-        """ Calculate profit or loss from the initial spend. """
-        initial_spend = sum(transaction.total() for transaction in self.transactions)
-        return portfolio_value - initial_spend - self.balance
+    def total_charges(self) -> float:
+        return round(math.fsum(t.fees for t in self.transactions), 2)
+
+    def gross_profit_loss(self, portfolio_value: float) -> float:
+        """Signed spend includes the spread and excludes fees and capital flows."""
+        return round(portfolio_value - self.balance - math.fsum(t.total() for t in self.transactions), 8)
+
+    def calculate_profit_loss(self, portfolio_value: float) -> float:
+        return round(self.gross_profit_loss(portfolio_value) - self.total_charges(), 8)
 
     def get_holdings(self):
         """ Report the current holdings of the user. """
@@ -222,7 +245,7 @@ class Account(BaseModel):
 
     def get_profit_loss(self):
         """ Report the user's profit or loss at any point in time. """
-        return self.calculate_profit_loss()
+        return self.calculate_profit_loss(self.calculate_portfolio_value())
 
     def list_transactions(self):
         """ List all transactions made by the user. """
@@ -232,7 +255,7 @@ class Account(BaseModel):
         """ Return a json string representing the account.  """
         return self._report(get_share_prices(self.holdings))
 
-    def _report(self, prices: dict[str, float]) -> str:
+    def _report(self, prices: dict[str, float], receipt: dict | None = None) -> str:
         portfolio_value = self._portfolio_value(prices)
         self.portfolio_value_time_series.append((datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"), portfolio_value))
         self.save()
@@ -241,7 +264,11 @@ class Account(BaseModel):
         data["currency"] = "INR"
         data["paper_trading"] = True
         data["total_portfolio_value"] = portfolio_value
+        data["gross_profit_loss"] = self.gross_profit_loss(portfolio_value)
+        data["total_charges"] = self.total_charges()
         data["total_profit_loss"] = pnl
+        if receipt:
+            data["last_fill"] = receipt
         write_log(self.name, "account", f"Retrieved account details")
         return json.dumps(data)
     

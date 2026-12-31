@@ -22,8 +22,17 @@ async def get_holdings(name: str) -> dict[str, int]:
     return Account.get(name).holdings
 
 @mcp.tool()
+async def preview_trade(name: str, side: str, symbol: str, quantity: int) -> dict:
+    """Preview a paper buy or sell without saving. Use side 'buy' or 'sell', an NSE
+    symbol and positive whole shares. Includes spread, itemized INR fees, prior
+    fee adjustments, cash change, balance after execution and affordability.
+    """
+    return Account.get(name, create=False).preview_trade(side, symbol, quantity)
+
+
+@mcp.tool()
 async def buy_shares(name: str, symbol: str, quantity: int, rationale: str) -> str:
-    """Buy simulated shares in the local INR paper ledger.
+    """Buy simulated shares with estimated fees in the local INR paper ledger. Call preview_trade first.
 
     Args:
         name: The name of the account holder
@@ -36,7 +45,7 @@ async def buy_shares(name: str, symbol: str, quantity: int, rationale: str) -> s
 
 @mcp.tool()
 async def sell_shares(name: str, symbol: str, quantity: int, rationale: str) -> str:
-    """Sell simulated shares in the local INR paper ledger.
+    """Sell simulated shares with estimated fees in the local INR paper ledger. Call preview_trade first.
 
     Args:
         name: The name of the account holder
