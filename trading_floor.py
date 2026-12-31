@@ -1,4 +1,4 @@
-from traders import Trader
+from traders import Trader, openai_model
 from typing import List
 import asyncio
 from tracers import LogTracer
@@ -18,17 +18,18 @@ USE_MANY_MODELS = os.getenv("USE_MANY_MODELS", "false").strip().lower() == "true
 names = ["Warren", "George", "Ray", "Cathie"]
 lastnames = ["Patience", "Bold", "Systematic", "Innovation"]
 
+OPENAI_MODEL = openai_model()
 if USE_MANY_MODELS:
     model_names = [
-        "gpt-4.1-mini",
+        OPENAI_MODEL,
         "deepseek-chat",
         "gemini-2.5-flash-preview-04-17",
         "grok-3-mini-beta",
     ]
-    short_model_names = ["GPT 4.1 Mini", "DeepSeek V3", "Gemini 2.5 Flash", "Grok 3 Mini"]
+    short_model_names = [OPENAI_MODEL, "DeepSeek V3", "Gemini 2.5 Flash", "Grok 3 Mini"]
 else:
-    model_names = ["gpt-4o-mini"] * 4
-    short_model_names = ["GPT 4o mini"] * 4
+    model_names = [OPENAI_MODEL] * len(names)
+    short_model_names = model_names.copy()
 
 
 def create_traders() -> List[Trader]:

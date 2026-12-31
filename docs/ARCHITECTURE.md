@@ -79,7 +79,7 @@ flowchart TB
     K["Zerodha Kite quotes"]
     DB[("Local paper ledger, logs and prices")]
     G[("Per-trader research memory")]
-    WWW["Tavily and public websites"]
+    WWW["SearXNG and public websites"]
     U -->|View| UI
     U -->|Configure and start| S
     S -->|Eligible round| A
@@ -104,7 +104,7 @@ The three arrows into Kite share the same quote code and cache. The browser does
 1. **Configure on the host.** Keep the existing private `.env`. For a new installation start with [the example](../.env.example). Choose a starting amount, optional trader overrides, the NSE list, run cadence and provider credentials. Avoid copying the file into the image or sharing its contents.
 2. **Authorize market data.** Run `uv run zerodha_login.py` on a host with a browser. Kite authenticates the user. Paste the registered redirect URL or request token into the hidden terminal prompt. [The helper](../zerodha_login.py) exchanges it and writes the session token into the local file. The dashboard has no interactive login callback.
 3. **Check one quote.** `uv run market.py` requests the first watchlist symbol through the usual quote path. A host check uses the host's own working directory, session file and quote cache. It does not confirm that an existing container sees the same mount.
-4. **Start the pair.** Use `docker compose up -d --build --wait` from this project directory. Stop any separately launched scheduler first. One service starts the dashboard and then the scheduler. The first eligible check can start paid model and research work immediately.
+4. **Start the pair.** Use `docker compose up -d --build --wait` from this project directory. Stop any separately launched scheduler first. SearXNG starts first. The trading service starts the dashboard and then the scheduler. The first eligible check can start paid AI work immediately.
 5. **Observe.** Open [the dashboard](http://localhost:7860) on the host. Each column represents an independent account. Hover the information icon or tap it, scroll the strategy, and compare current value, P&L, holdings, fills and activity. The dashboard provides no order-entry form.
 6. **Diagnose a quiet round.** Check the scheduler logs for a closed exchange or quote failure before diagnosing an agent. If the UI is healthy but prices are unavailable, run `docker compose exec -T trading python /app/market.py` to check the actual container environment. A successful CLI quote covers one symbol. A scheduled preflight needs all watchlist symbols.
 
@@ -121,7 +121,7 @@ The three arrows into Kite share the same quote code and cache. The browser does
 
 ### 3.3 A concrete journey through one round
 
-Suppose Warren starts with ₹25,000 cash and no positions. During an eligible session, a complete watchlist snapshot is available. The agent reads the portfolio and strategy. It can ask the researcher for evidence about a watchlisted company, inspect the current share price, then choose to hold cash or call a paper tool. At a hypothetical last price of ₹100, ten shares cost ₹1,002 including the simulated spread. The next account report has ₹23,998 cash and ten shares. At the same quote its value is ₹24,998 and P&L is −₹2. The transaction table records the rationale. The dashboard can show that change before the next scheduled decision. See [the fill sequence](#10-paper-ledger) for what is saved and when.
+Suppose Warren starts with ₹25,000 cash and no positions. During an eligible session, a complete watchlist snapshot is available. The agent reads the portfolio and strategy. It can ask the researcher for evidence about a watchlisted company, inspect the current share price, then choose to hold cash or call a paper tool. A buy preview for ten shares at ₹100 shows a ₹100.20 execution price and ₹1.19 in charges. A completed buy leaves ₹23,996.81 cash. The dashboard marks the shares at ₹1,000 and shows −₹3.19 net P&L. See [the fill sequence](#10-paper-ledger).
 
 ## 4. Detailed architecture
 
@@ -131,7 +131,7 @@ Suppose Warren starts with ₹25,000 cash and no positions. During an eligible s
 - **Follow a price.** Start with the scheduler, dashboard, market server or account method. Each can reach the same price reader and external quote endpoint.
 - **Follow a secret.** Start with the host file. The login helper runs on the operator's machine. The read-only mount and selected child environment settings connect the remaining consumers.
 
-The main deployment unit is one Compose service. Inside it, the UI and floor are independent Python processes. The diagram expands **one** of four concurrent trader runs. A solid arrow indicates a call, data access or process launch. A dotted arrow indicates an optional path or configuration dependency. The agent boxes represent SDK objects inside the scheduler. The five stdio servers are child processes.
+Compose runs a private SearXNG service and a trading service. Inside the trading container, the UI and floor are independent Python processes. The diagram expands **one** of four concurrent trader runs. A solid arrow indicates a call, data access or process launch. A dotted arrow indicates an optional path or configuration dependency. The agent boxes represent SDK objects inside the scheduler. The five stdio servers are child processes.
 
 ```mermaid
 %%{init: {"flowchart":{"nodeSpacing":15,"rankSpacing":35,"curve":"linear"}}}%%
@@ -169,9 +169,9 @@ flowchart TB
             MS["market_server.py"]
             F["Fetch"]
             Memory["LibSQL Memory"]
-            Search["Tavily MCP"]
+            Search["SearXNG MCP"]
         end
-        Trader -->|Five tools| AS
+        Trader -->|Six tools| AS
         Trader -->|One price tool| MS
         Client -->|Two separate resource sessions| AS
         R --> F
@@ -204,7 +204,7 @@ flowchart TB
         AI["OpenAI or configured model provider"]
         Trace["Optional SDK trace export"]
         Web["Web origins and robots rules"]
-        Tav["Tavily service"]
+        SX["SearXNG · private Compose service"]
     end
     U -->|Loopback HTTP 7860| UI
     Env -.->|Read-only mount| Sup
@@ -214,7 +214,8 @@ flowchart TB
     Trader --> AI
     R --> AI
     T -.-> Trace
-    Search --> Tav
+    Search -->|HTTP POST /search| SX
+    SX --> Engines["Public search engines"]
     F --> Web
     Memory --> Mem
     Store --> Ledger
@@ -374,12 +375,12 @@ The order of [trading_floor.py](../trading_floor.py) determines the association 
 
 | Trader and displayed trait | Initial strategy translated into an operating question | Optional multi-model selection |
 | --- | --- | --- |
-| Warren · Patience | Is a durable company priced below its estimated value? | `gpt-4.1-mini` |
+| Warren · Patience | Is a durable company priced below its estimated value? | `OPENAI_MODEL` |
 | George · Bold | Does a macroeconomic shift challenge the market's prevailing assumptions? | `deepseek-chat` |
 | Ray · Systematic | How do cycles, rates and diversification affect portfolio risk? | `gemini-2.5-flash-preview-04-17` |
 | Cathie · Innovation | Which Indian businesses show evidence of adoption and growth in new technologies? | `grok-3-mini-beta` |
 
-The default is `gpt-4o-mini` for every lane. Model IDs describe the configured strings. Verify preview or beta availability with the provider before enabling the alternative set. Comparisons across different models and different strategies confound both variables.
+Each trader and its researcher share a model. With `USE_MANY_MODELS=false`, all four use `OPENAI_MODEL` (default `gpt-5.4-nano`). With mixed models enabled, this setting applies to Warren and his researcher. Model IDs describe the configured strings. Verify preview or beta availability with the provider before enabling the alternative set. Comparisons across different models and different strategies confound both variables.
 
 ### 6.2 Code path and prompts
 
@@ -412,7 +413,7 @@ The alternative branches require their own key and create `AsyncOpenAI` clients 
 
 ## 7. MCP contracts
 
-**Five distinct server programs.** The application owns two Python servers and starts three third-party programs. Every one communicates locally over stdio. Tavily's remote search API and the URLs retrieved by Fetch are separate network services. There is no project-managed remote HTTP MCP endpoint.
+**Five distinct MCP programs.** The application owns three Python MCP servers and starts two third-party programs. Every one communicates locally over stdio. The private SearXNG JSON API and the URLs retrieved by Fetch are separate network services. There is no project-managed remote HTTP MCP endpoint.
 
 ### 7.1 Who can call what?
 
@@ -425,13 +426,13 @@ flowchart TB
         T -->|Nested SDK tool| R
     end
     subgraph Local["Project MCP servers"]
-        A["Accounts · five tools and two resources"]
+        A["Accounts · six tools and two resources"]
         P["Market · one price tool"]
+        S["SearXNG bridge · Python"]
     end
-    subgraph Third["Third-party MCP subprocesses"]
+    subgraph Third["Fetch and Memory subprocesses"]
         F["Fetch · Python"]
         G["Memory · Node"]
-        S["Tavily · Node"]
     end
     T -->|stdio tools| A
     T -->|stdio tools| P
@@ -446,10 +447,11 @@ flowchart TB
     Price -->|HTTPS| Kite["Kite"]
     F -->|URL request| Page["Web origin"]
     G --> Graph[("Trader-specific file")]
-    S -->|HTTPS| Search["Tavily API"]
+    S -->|HTTP POST /search| Search["Private SearXNG"]
+    Search --> Engines["Public search engines"]
 ```
 
-The trader has six directly discovered MCP tools plus one SDK agent tool. The researcher has three MCP connections. An MCP **tool** is a callable operation with a schema. An MCP **resource** is read by URI. The SDK's `Researcher` is an agent exposed as a tool inside the runner. Its invocation creates nested model work without adding a sixth MCP program.
+The trader has seven directly discovered MCP tools plus one SDK agent tool. The researcher has three MCP connections and one local SDK calculator, `estimate_round_trip`, for standalone entry and exit scenarios. An MCP **tool** is a callable operation with a schema. An MCP **resource** is read by URI. The SDK's `Researcher` is an agent exposed as a tool inside the runner. Its invocation creates nested model work without adding a sixth MCP program.
 
 ### 7.2 Server launch and lifetime
 
@@ -459,7 +461,11 @@ The trader has six directly discovered MCP tools plus one SDK agent tool. The re
 | [market_server.py](../market_server.py) | Trader price lookup | Current Python interpreter and absolute script path | Same as accounts |
 | Fetch | Researcher per trader | `mcp-server-fetch` in `/opt/fetch` | `uvx mcp-server-fetch` |
 | Memory | Researcher per trader | `mcp-memory-libsql` | `npx -y mcp-memory-libsql` with `LIBSQL_URL=file:./memory/{name}.db` |
+| SearXNG | Researcher per trader | search_server.py via the current Python interpreter | SEARXNG_URL defaults to http://127.0.0.1:8888 on the host |
+
+<!-- Disabled Tavily configuration for rollback:
 | Tavily | Researcher per trader | `tavily-mcp` | `npx -y tavily-mcp@latest` with `TAVILY_API_KEY` |
+-->
 
 [Server parameters](../mcp_params.py) choose preinstalled third-party binaries when `MCP_PREINSTALLED=1`. The image sets that switch. Host commands can resolve packages at runtime, and can therefore drift from the [Node lockfile](../package-lock.json) and [Fetch installation](../Dockerfile). For a comparable experiment use the same image and record its ID.
 
@@ -475,7 +481,8 @@ These are stdio operations. The name column is the tool's public identifier. Mon
 | --- | --- | --- | --- |
 | `get_balance` | `name: str` | Returns paper cash as a float. `Account.get` can create a new account. | Cash differs from portfolio value when stocks are held. |
 | `get_holdings` | `name: str` | Returns a symbol-to-integer-quantity mapping. | Name case normalizes. The caller is not bound to the account by an authorization check. |
-| `buy_shares` | `name: str, symbol: str, quantity: int, rationale: str` | Calls `Account.buy_shares`. Returns a receipt string followed by the serialized report. | Requires an allowed ticker, positive whole shares, valid quotes for the post-fill valuation and enough cash including spread. |
+| `preview_trade` | `name: str, side: str, symbol: str, quantity: int` | Estimates a buy or sell, including fee revisions, cash change and affordability. | Uses the quote cache and leaves the paper account untouched. Execution rechecks prices and fees. |
+| `buy_shares` | `name: str, symbol: str, quantity: int, rationale: str` | Calls `Account.buy_shares`. Returns a receipt string followed by the serialized report. | Requires an allowed ticker, positive whole shares, valid quotes for the post-fill valuation and enough cash including spread and fees. |
 | `sell_shares` | Same four inputs | Calls `Account.sell_shares`. Records a negative transaction quantity and returns the paper receipt and report. | Requested size must be available. Sale of an existing holding is possible after watchlist removal. |
 | `change_strategy` | `name: str, strategy: str` | Replaces the account strategy, saves, logs and returns confirmation text. | The rebalance prompt mentions this capability. The server is also present in trading mode. |
 | `lookup_share_price` | `symbol: str` | Returns one watchlisted last price as a float. | Invalid symbols, non-members, missing quotes and access failures surface as errors. |
@@ -493,9 +500,9 @@ In this implementation the MCP functions call account methods directly. A client
 
 [accounts_client.py](../accounts_client.py) calls `stdio_client` and `ClientSession.initialize()` for each resource read and consumes the first text block. The functions for `list_accounts_tools`, `call_accounts_tool` and `get_accounts_tools_openai` provide an alternative FunctionTool adapter. The scheduled path attaches server instances directly and uses this client only for the two resources. Treat discovery helpers as a separate integration surface when modifying schemas.
 
-### 7.5 Third-party tool catalogue
+### 7.5 Research tool catalogue
 
-The table records the **offline discovery** result from the local `auto-trading-mcp:local` image. A temporary, network-disabled container used a fixture key and ephemeral storage. Each entry shows the required argument names advertised by `tools/list`. The live session's schema supplies optional fields and result formats. Tool discovery does not invoke a paid search, a website or a broker.
+The table records the **offline discovery** result from the local `auto-trading-mcp:local` image. A temporary, network-disabled container used ephemeral storage without search credentials. Each entry shows the required argument names advertised by `tools/list`. The live session's schema supplies optional fields and result formats. Tool discovery does not invoke a paid search, a website or a broker.
 
 | Server and tool | Required input | Typical result or state change |
 | --- | --- | --- |
@@ -506,13 +513,17 @@ The table records the **offline discovery** result from the local `auto-trading-
 | Memory · `create_relations` | `relations` | Links entities. |
 | Memory · `delete_entity` | `name` | Removes a stored entity. A graph change can survive account resets. |
 | Memory · `delete_relation` | `source, target, type` | Removes an identified edge. |
+| Search · search_web | query | Returns up to five titles, source URLs, bounded snippets and optional publication dates. Optional limit defaults to four. time_range accepts day, month or year. |
+
+<!-- Disabled Tavily configuration for rollback:
 | Tavily · `tavily_search` | `query` | Search results with source links and excerpts. |
 | Tavily · `tavily_extract` | `urls` | Content extracted from a set of URLs. |
 | Tavily · `tavily_crawl` | `url` | Related page content from a starting URL. |
 | Tavily · `tavily_map` | `url` | Discoverable URLs under a site. |
 | Tavily · `tavily_research` | `input` | A research task or result handled by Tavily. This is distinct from the application's nested `Researcher` agent. |
+-->
 
-The researcher receives the tools advertised by attached servers. The prompts emphasize search, fetching and recall. The code does not filter the tool list down to those verbs. The offline count is **18 MCP tools** across five programs, plus two account resource templates. Discover again when changing packages. For example, a new Tavily release can add billable functions without changing `traders.py`.
+The researcher uses `search_web` for discovery, Fetch for details and Memory for recall. The configured model (`gpt-6-luna` in the operator setup) summarizes the returned evidence with source URLs, dates where available and uncertainty. Search engines can block requests. An empty list means no matches. The bridge reports engine failures separately. The instructions request up to three searches and two page fetches per research request. These are model instructions, not enforced quotas. Discovery reports 15 MCP tools across five programs, plus two account resource templates.
 
 ### 7.6 Examples for an integration developer
 
@@ -563,7 +574,11 @@ The project exposes functionality through Gradio callbacks, Python methods, MCP 
 | OpenAI Agents SDK and client | Default `https://api.openai.com/v1/responses` in the inspected SDK configuration | Instructions, strategy, paper account context, tool schemas, research and results as selected by the run. Model output can ask for local tools. |
 | Alternative model clients | Compatible chat completions beneath the [provider base URLs](#6-agents-and-models) | Provider-specific model ID and conversation. OpenRouter can forward data to another inference provider. Choices and availability depend on the account. |
 | SDK tracing processor | Default exporter targets `https://api.openai.com/v1/traces/ingest` when enabled and configured | Trace and span data may include model inputs, responses or tool data. The additional local log processor is independent of remote export. |
+| Local search MCP | POST http://searxng:8080/search (form data, format=json) | The bridge sends public keywords to SearXNG, which queries external engines. Only the trading service mounts the private .env. Search has no published port. |
+
+<!-- Disabled Tavily configuration for rollback:
 | Local Tavily tool | The inspected package references `https://api.tavily.com/search`, `/extract`, `/crawl`, `/map` and `/research` on that host | Search queries, source URLs, optional parameters or research input. The project passes the key to the stdio wrapper. The wrapper handles network transport and result conversion. |
+-->
 | Local Fetch tool | Web URLs chosen during research, with site-specific HTTP behavior | The destination sees the request and network origin. Content is external input. Fetch is not authenticated to the trader's Kite account by this application. |
 | Research graph | `file:./memory/{name}.db` supplied to the local libSQL client | Entity and relation storage uses the configured local file URL. The application does not supply a hosted graph service endpoint. |
 | Build and host package tooling | Docker image registry, Python package index and npm registry | Dependency names, versions and artifacts. Preinstalling tools moves package acquisition into the image build. Host `uvx` and `npx` execution can still require downloads. |
@@ -663,11 +678,19 @@ These checks apply at refresh time. The cache does not guarantee a single immuta
 | Quantity | Strict positive whole number at the account-method boundary | Same. The MCP server's typed input layer can coerce some inputs before the method runs. |
 | Required snapshot | Current holdings plus requested symbol | Current holdings plus requested symbol |
 | Fill price | Last price × (1 + 0.002) | Last price × (1 − 0.002) |
-| Cash movement | Deduct execution price × quantity, reject excess cost | Add execution price × quantity |
+| Cash movement | Deduct execution cost plus net charge change | Credit proceeds less net charge change |
 | Position movement | Increment by requested quantity | Decrement, deleting a zero position |
 | Stored transaction | Positive quantity, spread-adjusted price, IST time and rationale | Negative quantity, spread-adjusted price, IST time and rationale |
 
-The spread is 0.2% per side. Currency calculations use Python floats. A last price does not model order-book depth, queue priority, brokerage, taxes, dividends, corporate actions or partial fills. No short-selling, leverage, options or intraday margin engine is implemented. An agent can still consume most of its simulated cash in a single permitted position.
+[paper_charges.py](../paper_charges.py) applies the existing 0.2% spread to each side and estimates standard retail NSE cash-equity charges on the resulting turnover. The simulation assumes one complete fill per order, ordinary shares and one account per trader. It omits order-book depth, margin, special settlement and account-specific discounts.
+
+1. The trader instructions request `preview_trade` before every order. The researcher compares hypothetical net returns with `estimate_round_trip`. Both share the execution and fee functions. The ledger independently enforces the cash and inventory limits even if an agent skips its preview.
+2. Each account groups fee-enabled transactions by NSE symbol and IST date. The earliest buys match the earliest sales up to the smaller side's quantity. This includes a sale from inventory followed by a repurchase. Unmatched quantities count as delivery. Prior dates and legacy fills stay frozen.
+3. An affected intraday order pays 0.03% brokerage up to ₹20 on its full turnover. Delivery brokerage is zero. Delivery STT is 0.1% on both legs. Intraday sale STT uses 0.025% of matched quantity times the volume-weighted average price of both legs. The simulator rounds cumulative STT per symbol and day to rupees, half up.
+4. Buy stamp duty is 0.015% for delivery and 0.003% intraday. Both sides incur NSE transaction fees of 0.00307%, SEBI ₹10/crore and IPFT ₹0.01/crore. GST is 18% on these and brokerage. The first remaining delivery sale per stock per day adds ₹15.34 DP including GST. Component estimates use decimal arithmetic and paise rounding. Order-level rounding and DP eligibility can differ from a contract note.
+5. The ledger calculates the difference between revised session charges and charges already paid. Only that difference changes cash alongside the signed execution amount. A negative difference refunds fees. An unaffordable fill fails before any account mutation. The receipt exposes the latest order and prior adjustments. Revised rows show the current fee allocation. Earlier chart points retain the cash valuation observed at that time.
+
+Rate references include the [Zerodha schedule](https://zerodha.com/charges/), [STT examples](https://support.zerodha.com/category/account-opening/resident-individual/ri-charges/articles/how-is-the-securities-transaction-tax-stt-calculated) and [partial square-off rules](https://support.zerodha.com/category/account-opening/resident-individual/ri-charges/articles/brokerage-charged-for-partial-delivery). Rates are a local snapshot. Review them when the broker changes its schedule.
 
 ### 10.2 Paper fill sequence
 
@@ -688,7 +711,7 @@ sequenceDiagram
         Tool-->>Model: Tool error
     else Prices are usable
         Q-->>Ac: One validated snapshot for this fill
-        Ac->>Ac: Check cash or shares and apply spread
+        Ac->>Ac: Apply spread, reprice daily charges and validate cash and inventory
         Ac->>Ac: Update holdings, signed fills and cash
         Ac->>Ac: Append marked portfolio sample
         Ac->>DB: Save entire account JSON and commit
@@ -707,18 +730,18 @@ Let `C` be current cash, `q` a held quantity, `P` its latest validated quote, `n
 ```text
 portfolio value    = C + sum(q × P)
 net trade spend    = sum(n × F)       buys positive, sells negative
-reported P&L       = portfolio value − net trade spend − C
-                   = marked holdings − net trade spend
+gross P&L          = portfolio value − net trade spend − C
+net P&L            = gross P&L − sum(transaction charges)
 ```
 
-| Synthetic event | Cash | Shares | Value at ₹100 | Running P&L |
+| Synthetic event | Cash | Shares | Value at ₹100 | Net P&L |
 | --- | ---: | ---: | ---: | ---: |
 | Start | ₹25,000 | 0 | ₹25,000 | ₹0 |
-| Buy 10 at ₹100.20 | ₹23,998 | 10 | ₹24,998 | −₹2 |
-| Sell 4 at ₹99.80 | ₹24,397.20 | 6 | ₹24,997.20 | −₹2.80 |
-| Increase starting capital by ₹5,000 | ₹29,397.20 | 6 | ₹29,997.20 | −₹2.80 |
+| Buy 10 at ₹100.20 | ₹23,996.81 | 10 | ₹24,996.81 | −₹3.19 |
+| Sell 4 at ₹99.80 the same day | ₹24,395.56 | 6 | ₹24,995.56 | −₹4.44 |
+| Increase starting capital by ₹5,000 | ₹29,395.56 | 6 | ₹29,995.56 | −₹4.44 |
 
-The calculation explains why a capital increase can move the value chart without increasing P&L. Displayed currency values can be rounded to whole rupees. The saved values retain more precision. A transaction's total is signed quantity times execution price. The UI and report pass the current value into `calculate_profit_loss`. The convenience method `get_profit_loss()` omits the required argument in this snapshot. A new caller should use `calculate_portfolio_value()` followed by `calculate_profit_loss(value)` until that wrapper is corrected.
+The initial buy costs ₹1.19 in charges. The partial exit revises the buy to ₹1.49 and adds ₹0.15 for the sale. Portfolio value already includes the fee deduction through cash. Gross P&L measures the signed fills against marked holdings, so its conversion to net P&L subtracts the current total once. Legacy rows without a charge breakdown contribute zero estimated fees.
 
 ### 10.4 Starting-capital reconciliation
 
@@ -728,7 +751,7 @@ The calculation explains why a capital increase can move the value chart without
 
 1. Read the mounted file once. Resolve each known trader's override before the common amount. A specified amount must be a finite positive number. A present but invalid override cannot silently fall through to a valid global amount.
 2. Start one SQLite `BEGIN IMMEDIATE` transaction. Skip accounts without a target and missing rows. The first `Account.get` for a new trader creates the account with the configured starting amount, or ₹10,000 by default.
-3. Read `starting_capital`. Older records can lack it. For those, estimate prior funding as current cash plus the sum of signed transaction prices times quantities. This assumes the transaction history captures the prior trading cash flows. Separate manual deposits and withdrawals cannot be reconstructed individually from that history.
+3. Read `starting_capital`. Older records can lack it. For those, estimate prior funding as current cash plus the sum of signed transaction prices times quantities plus recorded charges. This assumes the transaction history captures the prior trading cash flows. Separate manual deposits and withdrawals cannot be reconstructed individually from that history.
 4. Compute `adjustment = target − previous` and `new cash = existing cash + adjustment`. If a target is unchanged, skip the write. The code tolerates tiny floating-point residuals around zero.
 5. Refuse a non-finite result or a reduction beyond available cash. SQLite rolls back the whole batch on failure. A successful update writes cash and its funding baseline together. It preserves the rest of each record, including its strategy and previous valuation points.
 6. Release the transaction and start the UI. Reapplying the same amount gives a zero adjustment. A repeated ₹25,000 setting never deposits another ₹25,000.
@@ -846,7 +869,7 @@ This fictional response illustrates the cash-only case after a report. The persi
 | Value and P&L | `get_portfolio_value` computes a fresh mark from cash plus holdings and derives cumulative P&L. | Values are INR, rounded for display. Green includes flat P&L. A handled market failure produces an escaped availability message. The dashboard can remain usable during a provider failure. |
 | Chart | Construct a pandas frame from saved IST samples. Plotly draws portfolio value with a rupee axis. | Uneven time intervals reflect when reports were saved. A cash injection can create a step. No benchmark, drawdown or funding-adjusted return series is calculated. |
 | Activity | Read the latest 13 events, choose a color by event type and render a scrollable HTML region. | Trace start/end explains execution progress. An account write and a trace ending are distinct events. A blank log can mean the agent has not started. |
-| Holdings and transactions | Read positive inventory and signed transaction models, converting them to pandas tables. Empty tables retain their configured column sets. | A negative transaction quantity is a sale. A zero position is removed. A recent row and a displayed valuation can be from different refreshes. |
+| Holdings and transactions | Read positive inventory and signed transaction models with itemized estimates and intraday quantities, converting them to pandas tables. Empty tables retain their configured column sets. | A negative transaction quantity is a sale. A zero position is removed. A recent row and a displayed valuation can be from different refreshes. |
 
 ### 12.2 Browser callbacks and internal APIs
 
@@ -933,7 +956,7 @@ flowchart TB
 | Concern | Compose | Native development |
 | --- | --- | --- |
 | Prerequisites | Docker Engine / Desktop, Compose v2 and the host session helper | Python 3.12+, `uv`, `uvx`, Node and `npx` for external tools. Use the project root for both terminals. |
-| Startup | `docker compose up -d --build --wait` | After `uv sync --locked`, create `memory/` if necessary. Run `uv run app.py` and `uv run trading_floor.py` in two terminals. |
+| Startup | `docker compose up -d --build --wait` | Start the [host search endpoint](../DOCKER.md#private-web-research). After `uv sync --locked`, create `memory/` if necessary. Run `uv run app.py` and `uv run trading_floor.py` in two terminals. |
 | Initialization | Supervisor owns lock, interval validation, funding reconciliation, UI readiness and cleanup. | Database tables initialize on import. The two independent commands omit supervisor-only controls. |
 | Tool binaries | Installed when the image builds | Selected from the parent interpreter, `uvx` and `npx` |
 | Storage root | `/data`, backed by the project volume | Current working directory and local `memory/` |
@@ -963,7 +986,7 @@ These are design checks that a maintainer can observe. Unless marked as a test r
 | Financing edit repeated | Apply only the unaccounted funding difference. | Starting-capital and cash checks across two boots |
 | One trader cannot fund a reduction | Reject the whole startup adjustment transaction. | Startup failure plus unchanged accounts in an isolated database |
 | Volume retained after recreation | Restore account rows and existing memory paths under the same Compose project. | Checksum or fixture verification of the restored records |
-| Missing research credential | A research server or provider may fail. The UI can still be healthy. | Per-lane errors, tool discovery and provider status |
+| Search service unavailable | Search returns a tool error. The UI can remain healthy. | Check service health, JSON format and upstream engine availability |
 
 ## 14. Configuration
 
@@ -972,7 +995,11 @@ Read [the credential-free example](../.env.example) alongside [trading_floor.py]
 | Setting | Default or source | Consumer, timing and boundary |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | Operator | OpenAI model calls and possible default SDK tracing. The SDK reads the environment. A dashboard import alone does not run a trade. |
+| SEARXNG_URL | Compose supplies http://searxng:8080 | Researcher search subprocess. A host Python run defaults to http://127.0.0.1:8888. See DOCKER.md for startup. |
+
+<!-- Disabled Tavily configuration for rollback:
 | `TAVILY_API_KEY` | Operator | Research tool subprocess. Its absence may prevent startup or use of the search tool even if other servers work. |
+-->
 | `ZERODHA_API_KEY` | Operator | Login and quotes. Use the same app for the secret, redirect and subsequent access. |
 | `ZERODHA_API_SECRET` | Host file | Interactive login only in project code. Required by the helper. There is no need to pass it as a model argument. |
 | `ZERODHA_ACCESS_TOKEN` | Login helper | Quote path. The token is active until expiry or invalidation. A cached price can temporarily mask a session problem. |
@@ -981,6 +1008,7 @@ Read [the credential-free example](../.env.example) alongside [trading_floor.py]
 | `NSE_WATCHLIST` | Ten defaults from `market.py` | A comma-separated list, normalized at import. Syntax errors can stop imports. A well-formed but unknown symbol can later block preflight. |
 | `RUN_EVERY_N_MINUTES` | `60` | Integer, validated as positive by Docker startup. The standalone floor converts it to an integer without the supervisor's guard. |
 | `RUN_EVEN_WHEN_MARKET_IS_CLOSED` | `false` | The trimmed lower-case string `true` bypasses the scheduler gate. Can incur model costs and lead to paper fills at last known prices. |
+| `OPENAI_MODEL` | `gpt-5.4-nano` | OpenAI model ID for trading and research. Missing and blank values select the default. |
 | `USE_MANY_MODELS` | `false` | Selects one of the two model lists on import. |
 | `DEEPSEEK_API_KEY`, `GOOGLE_API_KEY`, `GROK_API_KEY`, `OPENROUTER_API_KEY` | Optional provider-specific settings | Needed when the configured model resolves to each corresponding client. Keys for unused providers are not required by the default route. |
 | `MCP_PREINSTALLED` | Docker sets `1` | Server command selection. Leave unset for a native launch with `uvx` and `npx`. |
@@ -1057,7 +1085,7 @@ All examples and calculations here use synthetic data. No active portfolio, cred
 | --- | --- | --- |
 | Review of the application source, contracts, build manifests and tests | The source map covers all 16 root Python files and both test scripts. | A running container might use an older image. There is no Git revision in this checkout to identify that build. |
 | Unit discovery in an isolated source copy | 11 tests passed with temporary ledgers, a fixture session and mocked quotes. Calendar libraries emitted dependency deprecation warnings. | The checks cannot establish today's live exchange status or access rights. |
-| Tool and resource discovery in a disposable image with networking disabled | The two project servers and three third-party servers initialized. The catalogues in [section 7](#7-mcp-contracts) record the advertised tool names and required arguments. | Recheck after package updates. Discovery cannot establish the quality of search results, a model's reasoning, or the reliability of a third-party API. |
+| Tool and resource discovery in a disposable image with networking disabled | The three project servers and two third-party servers initialized. The catalogues in [section 7](#7-mcp-contracts) record the advertised tool names and required arguments. | Recheck after package updates. Discovery cannot establish the quality of search results, a model's reasoning, or the reliability of a third-party API. |
 
 To reproduce the offline unit checks, use a scratch copy of the sources, no real keys, and the matching Python environment:
 
@@ -1097,7 +1125,7 @@ The [offline container command](../DOCKER.md#offline-verification) mounts the te
 | --- | --- | --- |
 | Kite credentials | Interactive host helper, browser login and session exchange. The quote service uses the key and token. | The mounted file is read-only in the service. Processes that can read it may see more settings than their role requires. The application's paper boundary rests on the endpoints it implements, not a guarantee about all permissions on the user's broker account. |
 | Strategies, holdings and simulated transactions | Configured inference providers, the account tools and the local dashboard | The initial prompt removes only the valuation history. Provider requests may contain portfolio data, research, strategy and transaction rationales. |
-| Search context | Research agent, Tavily and selected web origins | Agent-chosen queries and URL requests can disclose interests. The application has no dedicated query redaction or URL allowlist. |
+| Search context | Research agent, SearXNG, upstream engines and selected web origins | Agent-chosen queries and URL requests can disclose interests. The application has no dedicated query redaction or URL allowlist. |
 | Research memory | The trader's graph database and graph results returned to an agent | Separate paths create logical separation. Child processes share host permissions. Research memory files are outside the primary ledger. |
 | Traces and errors | The SQLite feed, process output, and possibly a remote SDK exporter | Errors can include provider content. Raw logs and trace exports require separate review before sharing. |
 | Browser session | Loopback mapping or a private SSH tunnel | No application-defined user login, per-account authorization or private multi-user workspace is implemented. Terminate TLS and enforce authentication and access control before allowing remote users. |
@@ -1123,7 +1151,7 @@ These concise decision records explain the engineering consequences of the curre
 | ID | Problem | Choice and benefit | Consequence |
 | --- | --- | --- | --- |
 | AD-01 | Compare autonomous decisions without exposing brokerage cash | Use Kite quotes and make local simulated fills. | Orders have no real exchange queue. The operator can audit the paper rules but cannot infer slippage or actual liquidity from them. |
-| AD-02 | Agents need actions with explicit schemas | Two project-owned MCP servers expose account and valuation methods over stdio. | Simple local discovery and no new listening port. Starting multiple processes costs time and memory. |
+| AD-02 | Agents need actions with explicit schemas | Three project-owned MCP servers expose account, quote and public search methods over stdio. | Simple local discovery and no new listening port. Starting multiple processes costs time and memory. |
 | AD-03 | Research requires broader network permissions than accounting | Use a nested researcher with its own memory, search and retrieval tools. | Research context and cost are nested. An untrusted page can influence results. |
 | AD-04 | A trader needs current balances, strategy and context | Read two resources for each attempt and persist account valuations. | Reads can mutate the ledger and transaction history can grow the prompt. |
 | AD-05 | Avoid separate database infrastructure on a single host | Store one document per trader, plus logs and one price snapshot in SQLite. | Simple backups and queries. Whole-document saves can conflict, and histories grow without automatic compaction. |
@@ -1143,7 +1171,7 @@ These concise decision records explain the engineering consequences of the curre
 | P0 | Harden [HTML output](../app.py), traces, process permissions and research egress. | Untrusted log text renders literally. Secret access and private network destinations fail in a sandbox. Trace fixtures contain no secret or unintended account details. |
 | P1 | Add a session-required state and private login callback. Notify once for a confirmed invalid session, then preflight after operator sign-in. | A deliberately expired session requests login once. A transport timeout or rate limit takes its own path. The operator completes Kite authentication. |
 | P1 | Add a close-time gate before each expensive action, a run deadline and daily cost caps. | A fake clock crosses the close during nested research. No new controlled call starts after the limit and servers close promptly. |
-| P1 | Fix the P&L convenience method and align prompts with the actual graph ownership and tool names. | Report, direct helper and dashboard return consistent figures. The agent receives only available capability descriptions. |
+| P1 | Align prompts with graph ownership and available research tool names. | Each agent receives accurate capability descriptions. |
 | P1 | Add dated research citations and an evidence evaluation using known relevant, conflicting, stale and adversarial documents. | A versioned offline evaluation measures retrieval recall, citation support, abstention and cross-account isolation independently of paper returns. |
 | P2 | Add deterministic quote replay and cash-flow-adjusted charts. | Two runs with identical mocked decisions and quotes yield the same signed paper transactions. Capital changes have separate chart annotations. |
 | P2 | Add request timing, provider cost attribution, retention policies and a tested backup restore. | An operator can attribute a slow or expensive run to a trader and recover paper positions and memory in an isolated volume. |
@@ -1158,9 +1186,9 @@ A real execution system would require a separate design, permissions, risk limit
 2. Follow one lane through [the agent host](../traders.py), [its account reader](../accounts_client.py) and [instructions](../templates.py). Compare the locally persisted history with the initial context that reaches the model.
 3. At [the server boundary](../accounts_server.py) pick a simulated buy. Follow the symbol and quantity into [the account domain](../accounts.py), [price reader](../market.py) and [SQLite methods](../database.py). Observe the account save before the fill acknowledgement.
 4. Trace the reverse path from [a view refresh](../app.py) to the same row. Compare the event time, the saved value sample and the current mark. Cross-check the latest activity against [the trace processor](../tracers.py).
-5. Finally inspect [the supervisor](../docker_start.py) and [Compose mounts](../compose.yaml). These explain the behavioral differences between the two local terminals and one container.
+5. Finally inspect [the supervisor](../docker_start.py) and [Compose mounts](../compose.yaml). These explain the behavioral differences between the two local terminals and the trading container.
 
-The project has 16 Python modules at its root and two test scripts. The table follows ownership rather than import order. Each link opens the implementation from the host checkout.
+The project has 17 Python modules at its root and two test scripts. The table follows ownership rather than import order. Each link opens the implementation from the host checkout.
 
 | Source | Responsibility | What to review first when changing it |
 | --- | --- | --- |
@@ -1169,7 +1197,8 @@ The project has 16 Python modules at its root and two test scripts. The table fo
 | [traders.py](../traders.py) | Manage one trading lane | Provider routing, nested agents, resource reads, report trimming, tool lifetime, trace scope and phase switching |
 | [templates.py](../templates.py) | Define the model's task | Watchlist, market context, research, order of decisions, rebalance instructions and current time |
 | [reset.py](../reset.py) | Seed the four strategy texts and implement an explicit reset | Which initial strategies apply to new records and what is lost on a reset |
-| [mcp_params.py](../mcp_params.py) | Define server startup parameters | Local interpreter, command arguments, installation mode, graph URL and search key |
+| [search_server.py](../search_server.py) | Private SearXNG MCP bridge | Form encoding, result schema, timeouts, content limits and search failures |
+| [mcp_params.py](../mcp_params.py) | Define server startup parameters | Local interpreter, command arguments, installation mode, graph URL and search endpoint |
 | [accounts_client.py](../accounts_client.py) | Read resources and supply an optional tool adapter | Initialization, account and strategy URIs, response shape and conversion of MCP tools |
 | [accounts_server.py](../accounts_server.py) | Serve paper account tools and resources | Five callable contracts, two resource templates, authorization scope, text results and errors |
 | [market_server.py](../market_server.py) | Expose one watchlist-bound price tool | Symbol input and read-only return value |
@@ -1191,7 +1220,7 @@ The project has 16 Python modules at its root and two test scripts. The table fo
 | [.dockerignore](../.dockerignore) and [.gitignore](../.gitignore) | Independent filters for build context and version control. Protect both when introducing runtime artifacts. |
 | [.env.example](../.env.example) and [DOCKER.md](../DOCKER.md) | Operator-facing settings, token renewal, funding, deployment commands, persistence and validation |
 | [pyproject.toml](../pyproject.toml), [uv.lock](../uv.lock) and [requirements.txt](../requirements.txt) | Python 3.12 minimum, application dependencies, resolved versions and image installation set |
-| [package.json](../package.json) and [package-lock.json](../package-lock.json) | Node memory and search packages and transitive distribution metadata |
+| [package.json](../package.json) and [package-lock.json](../package-lock.json) | Node memory package and transitive distribution metadata |
 
 ### 20.2 Change-impact guide
 
@@ -1217,7 +1246,7 @@ The project has 16 Python modules at its root and two test scripts. The table fo
 | Mark | Price used to compute the current simulated value of a position. |
 | Fill | Simulated execution that changes paper cash and quantity at a spread-adjusted price. |
 | NSE, IST, INR | National Stock Exchange of India, India Standard Time and Indian rupees. |
-| P&L | Cumulative marked gain or loss after subtracting signed transaction spend. The stored execution prices include the spread. |
+| P&L | Cumulative marked gain or loss after spread and recorded paper charges. |
 | Trace and span | A trace represents one trader attempt. Spans capture work inside it such as a model turn or MCP operation. |
 | Ledger and memory | The account JSON determines holdings and cash. The graph carries research knowledge forward. Restoring one does not restore the other. |
 
@@ -1228,6 +1257,6 @@ Start with the [source map](#20-source-map) for project behavior. The links belo
 - **Architecture conventions.** The [C4 diagrams guide](https://c4model.com/diagrams) defines levels of detail. [arc42](https://docs.arc42.org/home/) describes runtime views, decisions, constraints, risks and quality scenarios.
 - **MCP.** [Transport](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) · [Tool contracts](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) · [Resource contracts](https://modelcontextprotocol.io/specification/2025-06-18/server/resources). Each session negotiates a protocol version.
 - **Market data.** [Kite session lifecycle](https://kite.trade/docs/connect/v3/user/) · [quote response and instrument query](https://kite.trade/docs/connect/v3/market-quotes/) · [errors and throttling](https://kite.trade/docs/connect/v3/exceptions/).
-- **Agents and research.** [Agents SDK MCP](https://openai.github.io/openai-agents-python/mcp/) · [SDK tracing](https://openai.github.io/openai-agents-python/tracing/) · [Tavily](https://github.com/tavily-ai/tavily-mcp) · [Fetch](https://github.com/modelcontextprotocol/servers/tree/main/src/fetch). Use the tool inventory of the actual installed release when diagnosing a provider change.
+- **Agents and research.** [Agents SDK MCP](https://openai.github.io/openai-agents-python/mcp/) · [SDK tracing](https://openai.github.io/openai-agents-python/tracing/) · [SearXNG Search API](https://docs.searxng.org/dev/search_api.html) · [Fetch](https://github.com/modelcontextprotocol/servers/tree/main/src/fetch). Use the tool inventory of the actual installed release when diagnosing a provider change.
 - **Docker.** [Build context and ignore patterns](https://docs.docker.com/build/concepts/context/) · [Compose recreation](https://docs.docker.com/reference/cli/docker/compose/up/) · [Named volumes](https://docs.docker.com/engine/storage/volumes/). See [deployment](#13-deployment) for this project's specific configuration.
 

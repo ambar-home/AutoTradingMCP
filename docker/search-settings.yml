@@ -1,0 +1,19 @@
+use_default_settings:
+  engines:
+    remove:
+      # Tor-only engines.
+      - ahmia
+      - torch
+      # These engines require a public operator contact URL.
+      - wikipedia
+      - wikidata
+      - openstreetmap
+search:
+  formats:
+    - html
+    - json
+server:
+  limiter: false
+  public_instance: false
+general:
+  enable_metrics: false

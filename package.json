@@ -1,8 +1,8 @@
 {
   "name": "auto-trading-mcp-tools",
   "private": true,
+  "//": "Disabled dependency for rollback: \"tavily-mcp\": \"0.2.22\"",
   "dependencies": {
-    "mcp-memory-libsql": "0.0.17",
-    "tavily-mcp": "0.2.22"
+    "mcp-memory-libsql": "0.0.17"
   }
 }

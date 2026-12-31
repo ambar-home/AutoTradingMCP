@@ -1,15 +1,15 @@
 # NSE paper trading with Docker
 
-Docker Desktop on macOS or Docker Engine with Compose v2 on Linux runs one
-container. The Gradio dashboard starts first. Once it responds, one scheduler
-starts and immediately checks the market. A valid round can incur AI and search
-API charges. All fills use simulated INR.
+Compose runs a private SearXNG search service and a trading container with
+the dashboard and scheduler. The scheduler checks the market at startup.
+Paper fills use simulated INR. Model calls for research and decisions can incur
+OpenAI charges.
 
 ## Start
 
 1. Start Docker. In this directory, keep your existing `.env`. For a new
    installation only, copy `.env.example` to `.env` and fill in the keys.
-   Use OpenAI and Tavily credentials plus a Kite app with quote access.
+   Use an OpenAI key and a Kite app with quote access. SearXNG needs no API key.
 2. On the host, run `uv run zerodha_login.py` if your Kite session has expired.
    Complete the browser login and paste the redirect URL at the hidden prompt.
    Run `uv run market.py` to check a quote. Keep the secret file private.
@@ -23,6 +23,68 @@ API charges. All fills use simulated INR.
 4. Open **http://localhost:7860**. The browser runs on your computer.
    On a remote server, forward the local-only port via
    `ssh -N -L 7860:127.0.0.1:7860 user@server`, then open the same address.
+
+## Private web research
+
+After the current round finishes, run `docker compose up -d --build --wait`
+from this directory. Use `docker compose ps` to check both services.
+The existing paper volume stays attached to the trading container.
+Only the trading service mounts the host's .env. The search service has no
+published port. Compose supplies `SEARXNG_URL=http://searxng:8080` internally.
+
+Each researcher can use `search_web` via [search_server.py](search_server.py).
+SearXNG sends public keywords to external engines and returns source links and
+snippets. The existing researcher uses the selected OpenAI model to summarize
+them. Fetch can retrieve a source for details. External engines may throttle or
+block requests. A healthy `/healthz` confirms readiness, not upstream coverage.
+
+The private service excludes two Tor engines and three engines that require
+a public contact URL. It loads the bundled limiter defaults and trusts the
+image's proxy settings. The health probe reports its loopback address. The
+search bridge supplies its container IP only to the internal Compose endpoint.
+
+To verify research from the trading container, run this public test query.
+It contacts search engines and prints only the number of linked results.
+
+```sh
+docker compose exec -T trading python -c "from search_server import search_web; print(len(search_web('SearXNG documentation', limit=3)))"
+```
+
+For HTTP 403, check [docker/search-settings.yml](docker/search-settings.yml)
+for `json` under `search.formats`, then recreate the search service. Check
+logs with `docker compose logs --tail=50 searxng`.
+
+For local Python runs, start just the search service in another terminal with
+`docker compose run --rm --no-deps -p 127.0.0.1:8888:8080 searxng`.
+The local MCP server defaults to `http://127.0.0.1:8888`. A custom
+`SEARXNG_URL` in the root .env overrides the Compose address too.
+
+### Restore the previous provider
+
+The original Tavily MCP block is commented in `mcp_params.py`. Swap that block
+with the local search entry, uncomment `TAVILY_API_KEY` in the private .env,
+and run `npm install --save-exact tavily-mcp@0.2.22` to restore the pinned
+dependency and regenerate its lockfile. Restore the previous researcher
+instructions in `templates.py` and the discovery checks in
+`tests/container_check.py`. Rebuild with `docker compose up -d --build --wait`.
+This enables paid usage again. The Docker volume can be reused throughout.
+
+## OpenAI model
+
+Set the model ID in the host project's `.env` file.
+
+```dotenv
+OPENAI_MODEL=gpt-6-luna
+USE_MANY_MODELS=false
+```
+
+All four traders and their researchers share this model. Missing or blank
+`OPENAI_MODEL` selects GPT-5.4 nano. With `USE_MANY_MODELS=true`, only Warren and
+his researcher use the OpenAI setting. The dashboard shows the configured ID.
+
+For the first code update run `docker compose up -d --build --wait`.
+For later model edits run `docker compose up -d --force-recreate --wait`.
+Both commands reuse the paper data volume.
 
 ## Starting paper cash
 
@@ -118,17 +180,27 @@ To return to the local setup, run `docker compose down`, then the two original
   After editing Python dependencies, regenerate the Python 3.12 requirements
   from the project lockfile with
   `uv export --locked --no-dev --no-emit-project --no-hashes --no-annotate --no-header -o requirements.txt`.
-  Fetch runs in its own Python environment. The two Node MCP servers use
-  `package-lock.json`. All three are installed at image build time.
+  Fetch runs in its own Python environment. The Node memory server uses
+  `package-lock.json`. Both are installed at image build time.
 
+## Paper charges
+
+Rebuild with `docker compose up -d --build --wait` after a trading round finishes.
+Keep the existing paper data volume. Earlier fills retain their recorded cash flows.
+New buys and sales include [estimated NSE equity fees](docs/ARCHITECTURE.md#10-paper-ledger).
+The dashboard displays gross P&L after spread, cumulative charges and net P&L.
+Same-day opposite transactions can revise earlier charges for that stock.
+The simulator uses the standard ₹15.34 delivery DP charge and local rate estimates.
+
+<!-- Previous smoke-test option: -->
 ## Offline verification
 
 After building, run the existing unit tests and check all five local MCP servers
 in a disposable container with networking disabled. This uses its own data
-volume and a placeholder search key.
+volume. Search discovery runs offline without a key.
 
 ```sh
-docker run --rm --init --network none --env PYTHONPATH=/app --env TAVILY_API_KEY=fixture \
+docker run --rm --init --network none --env PYTHONPATH=/app \
   --mount "type=bind,src=$PWD/tests,dst=/checks,readonly" auto-trading-mcp:local \
   sh -ec 'python -m unittest discover -s /checks && python /checks/container_check.py'
 ```

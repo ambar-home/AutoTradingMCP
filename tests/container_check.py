@@ -12,7 +12,8 @@ from accounts_client import read_accounts_resource
 async def main():
     assert not Path("/app/.env").exists()
     assert os.getuid() != 0
-    assert os.getenv("TAVILY_API_KEY") == "fixture"
+    # assert os.getenv("TAVILY_API_KEY") == "fixture"
+    discovered = set()
     await read_accounts_resource("fixture")
     for params in trader_mcp_server_params + researcher_mcp_server_params("fixture"):
         async with asyncio.timeout(30):
@@ -21,7 +22,10 @@ async def main():
                     await session.initialize()
                     tools = (await session.list_tools()).tools
                     assert tools
+                    discovered.update(tool.name for tool in tools)
                     print(params["command"], len(tools))
+    assert "search_web" in discovered
+    assert not any(name.startswith("tavily") for name in discovered)
     print("Local MCP smoke passed")
 
 asyncio.run(main())

@@ -142,6 +142,105 @@ class PaperTradingTests(unittest.TestCase):
         self.assertEqual((kwargs["method"].upper(), kwargs["url"]), ("GET", "https://api.kite.trade/quote"))
         self.assertFalse(kwargs["allow_redirects"])
 
+    def test_delivery_sale_and_net_profit_across_sessions(self):
+        self.quotes(100)
+        self.account.deposit(15000)
+        with patch("accounts.datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 29, 10)
+            self.account.buy_shares("INFY", 100, "fixture")
+            self.assertAlmostEqual(self.account.balance, 14968.12)
+            clock.now.return_value = datetime(2026, 12, 30, 10)
+            self.account.sell_shares("INFY", 40, "first delivery sale")
+            self.account = self.account.get("warren")
+            self.account.sell_shares("INFY", 60, "second delivery sale")
+        saved = self.account.get("warren")
+        self.assertEqual([t.charges.dp for t in saved.transactions], [0, 15.34, 0])
+        self.assertEqual(saved.transactions[0].fees, 11.88)
+        self.assertEqual(saved.transactions[0].charges.stamp, 1.5)
+        self.assertEqual(saved.transactions[0].charges.brokerage, 0)
+        self.assertAlmostEqual(saved.balance, 25000 - 40 - saved.total_charges())
+        self.assertAlmostEqual(saved.get_profit_loss(), saved.balance - 25000)
+        self.assertEqual(saved.get("ray").total_charges(), 0)
+
+    def test_preview_and_intraday_repricing(self):
+        import asyncio
+        from accounts_server import preview_trade
+        from database import read_account
+
+        self.quotes(100)
+        self.account.deposit(15000)
+        self.account.buy_shares("INFY", 100, "fixture")
+        before = read_account("warren")
+        preview = asyncio.run(preview_trade("warren", "sell", "INFY", 100))
+        self.assertEqual(read_account("warren"), before)
+        self.assertLess(preview["prior_fee_adjustment"], 0)
+        self.assertEqual(preview["charges"]["stt"], 3)
+        self.assertEqual(preview["charges"]["dp"], 0)
+        self.assertTrue(preview["affordable"])
+        self.account.sell_shares("INFY", 100, "fixture")
+        saved = self.account.get("warren")
+        self.assertAlmostEqual(preview["balance_after"], saved.balance)
+        self.assertEqual(saved.transactions[0].charges.brokerage, 3.01)
+        self.assertEqual(saved.transactions[1].charges.brokerage, 2.99)
+        report = json.loads(saved.report())
+        self.assertAlmostEqual(report["gross_profit_loss"], -40)
+        self.assertAlmostEqual(report["total_profit_loss"], -40 - report["total_charges"])
+        self.assertAlmostEqual(saved.balance, 25000 + report["total_profit_loss"])
+
+    def test_tools_and_dashboard_share_net_results(self):
+        import asyncio
+        from app import Trader, TRANSACTION_COLUMNS
+        from traders import get_researcher
+        from templates import trader_instructions, trade_message, rebalance_message
+        from accounts_server import mcp
+
+        researcher = asyncio.run(get_researcher([], "fixture"))
+        self.assertIn("estimate_round_trip", researcher.instructions)
+        self.assertIn("estimate_round_trip", [t.name for t in researcher.tools])
+        self.assertIn("preview_trade", [t.name for t in asyncio.run(mcp.list_tools())])
+        for message in (trader_instructions("warren"), trade_message("warren", "", "{}"),
+                        rebalance_message("warren", "", "{}")):
+            self.assertIn("preview_trade", message)
+
+        self.quotes(100)
+        trader = Trader("warren", "fixture", "fixture")
+        self.assertEqual(trader.get_transactions_df().columns.tolist(), TRANSACTION_COLUMNS)
+        trader.account.buy_shares("INFY", 10, "fixture")
+        self.assertEqual(trader.get_transactions_df().iloc[0]["Charges"], 1.19)
+        self.assertIn("₹-3.19", trader.get_portfolio_value())
+        trader.account.sell_shares("INFY", 4, "fixture")
+        self.assertAlmostEqual(trader.account.balance, 9395.56)
+        self.assertIn("₹-4.44", trader.get_portfolio_value())
+
+    def test_fee_shortfall_and_invalid_preview_do_not_mutate(self):
+        self.quotes(100)
+        self.account.balance = 1002
+        initial = self.account.model_dump()
+        self.assertFalse(self.account.preview_trade("buy", "INFY", 10)["affordable"])
+        with self.assertRaisesRegex(ValueError, "Insufficient"):
+            self.account.buy_shares("INFY", 10, "fixture")
+        with self.assertRaises(ValueError):
+            self.account.preview_trade("short", "INFY", 1)
+        with self.assertRaises(ValueError):
+            self.account.preview_trade("sell", "INFY", 1)
+        self.assertEqual(initial, self.account.model_dump())
+
+    def test_legacy_transactions_keep_their_original_spend(self):
+        from database import read_account, write_account
+
+        self.quotes(100)
+        self.account.buy_shares("INFY", 5, "fixture")
+        old = read_account("warren")
+        old["transactions"][0].pop("charges")
+        old["balance"] = 9499
+        write_account("warren", old)
+        saved = self.account.get("warren")
+        self.assertEqual(saved.total_charges(), 0)
+        self.assertAlmostEqual(saved.get_profit_loss(), -1)
+        saved.sell_shares("INFY", 5, "fixture")
+        self.assertIsNone(saved.transactions[0].charges)
+        self.assertEqual(saved.transactions[-1].charges.dp, 15.34)
+
     def test_no_mutation_on_unavailable_quote(self):
         self.quotes(100)
         self.account.buy_shares("INFY", 1, "fixture")

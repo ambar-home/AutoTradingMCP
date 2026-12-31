@@ -1,7 +1,8 @@
 from contextlib import AsyncExitStack
 from accounts_client import read_accounts_resource, read_strategy_resource
 from tracers import make_trace_id
-from agents import Agent, Tool, Runner, OpenAIChatCompletionsModel, trace
+from paper_charges import estimate_round_trip
+from agents import Agent, Tool, function_tool, Runner, OpenAIChatCompletionsModel, trace
 from openai import AsyncOpenAI
 from dotenv import load_dotenv
 import os
@@ -31,6 +32,11 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 MAX_TURNS = 30
 
 
+def openai_model() -> str:
+    """Use the same default for scheduled and standalone traders."""
+    return os.getenv("OPENAI_MODEL", "").strip() or "gpt-5.4-nano"
+
+
 def get_model(model_name: str):
     if "/" in model_name:
         url, key = OPENROUTER_BASE_URL, openrouter_api_key
@@ -52,6 +58,7 @@ async def get_researcher(mcp_servers, model_name) -> Agent:
     researcher = Agent(
         name="Researcher",
         instructions=researcher_instructions(),
+        tools=[function_tool(estimate_round_trip)],
         model=get_model(model_name),
         mcp_servers=mcp_servers,
     )
@@ -64,11 +71,11 @@ async def get_researcher_tool(mcp_servers, model_name) -> Tool:
 
 
 class Trader:
-    def __init__(self, name: str, lastname="Trader", model_name="gpt-4o-mini"):
+    def __init__(self, name: str, lastname="Trader", model_name: str | None = None):
         self.name = name
         self.lastname = lastname
         self.agent = None
-        self.model_name = model_name
+        self.model_name = model_name or openai_model()
         self.do_trade = True
 
     async def create_agent(self, trader_mcp_servers, researcher_mcp_servers) -> Agent:
